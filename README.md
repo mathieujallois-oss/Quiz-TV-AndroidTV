@@ -8,7 +8,7 @@ https://mathieujallois-oss.github.io/Quiz-TV/
 Les joueurs rejoignent la partie depuis leur telephone en scannant le QR code
 affiche sur la television. Aucune installation sur les telephones.
 
-- Version 1.2.2, package `com.quiztv.tv`, signature stable.
+- Version 1.3, package `com.quiztv.tv`, signature stable.
 - Ecran d'accueil Android TV (LEANBACK_LAUNCHER) + lanceur classique.
 - Telecommande : fleches pour naviguer, OK pour valider, Retour deux fois
   pour quitter, touche Menu pour recharger la page.
@@ -71,3 +71,15 @@ L’application force le paysage, ouvre le jeu avec `?tv=1` et empêche tout dé
 ## v1.2.2 : correction compilation
 
 - `PackageInstaller.EXTRA_INTENT` n'existe pas : l'intent de confirmation d'installation se lit avec `Intent.EXTRA_INTENT`, comme l'exige Android.
+
+## v1.3 : voix native des questions
+
+- L'option « Voix Google » fonctionne dans l'APK : la WebView n'ayant pas
+  la synthèse vocale de Chrome, l'application expose un pont natif
+  `QuizTVNative` (TextToSpeech Android, moteur Google en priorité, voix
+  française locale, repli sur le moteur par défaut de la télé).
+- La question est lue à voix haute, la musique baisse pendant la lecture,
+  pause et révélation coupent la voix, reprise relit la question.
+- Nécessite le jeu v14 ou plus sur GitHub Pages (le pont est utilisé par
+  la page). Si aucune voix française n'est installée sur la télé, Android
+  peut proposer de la télécharger dans ses réglages de synthèse vocale.

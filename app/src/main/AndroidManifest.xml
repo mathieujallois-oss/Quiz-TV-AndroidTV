@@ -7,6 +7,15 @@
          Android toujours demandee, jamais d'installation silencieuse). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Synthese vocale native pour lire les questions (moteur Google
+         en priorite) : visibilite du service TTS sur Android 11+. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <package android:name="com.google.android.tts" />
+    </queries>
+
     <uses-feature
         android:name="android.software.leanback"
         android:required="false" />

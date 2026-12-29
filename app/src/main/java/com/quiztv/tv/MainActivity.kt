@@ -8,16 +8,20 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.graphics.Color
+import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
 import android.net.http.SslError
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.webkit.SslErrorHandler
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -35,6 +39,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
@@ -53,6 +58,15 @@ class MainActivity : Activity() {
     private var updateCheckStarted = false
     private var updateDownloading = false
     private var pendingUpdateUrl: String? = null
+
+    // Synthese vocale native : la WebView Android n'a pas la voix de Chrome,
+    // donc l'option "Voix Google" du jeu passe par ce pont (QuizTVNative).
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var ttsFallbackTried = false
+    private var ttsEngineLabel = ""
+    private var pendingSpeechText: String? = null
+    private var pendingSpeechToken = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -120,6 +134,7 @@ class MainActivity : Activity() {
         )
 
         setContentView(root)
+        initTts()
         setupWebView()
         loadGame()
         checkForApkUpdate()
@@ -142,7 +157,10 @@ class MainActivity : Activity() {
         settings.allowContentAccess = false
         settings.javaScriptCanOpenWindowsAutomatically = false
         settings.setSupportMultipleWindows(false)
-        settings.userAgentString = settings.userAgentString + " QuizTVAndroidTV/1.2.2"
+        settings.userAgentString = settings.userAgentString + " QuizTVAndroidTV/1.3"
+
+        // Pont voix pour la page : window.QuizTVNative.speak(texte, jeton).
+        webView.addJavascriptInterface(QuizTtsBridge(), "QuizTVNative")
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -260,6 +278,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        try { tts?.stop() } catch (e: Exception) { }
         webView.onPause()
         super.onPause()
     }
@@ -278,9 +297,180 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        try { tts?.stop() } catch (e: Exception) { }
+        try { tts?.shutdown() } catch (e: Exception) { }
+        tts = null
         webView.stopLoading()
         webView.destroy()
         super.onDestroy()
+    }
+
+
+    // ------------------------------------------------------------------
+    // Voix des questions (option "Voix Google" du jeu).
+    //
+    // La WebView d'Android TV ne fournit pas speechSynthesis comme Chrome :
+    // sans ce pont, l'option restait muette dans l'APK. On utilise donc le
+    // TextToSpeech natif d'Android, moteur Google en priorite quand il est
+    // installe sur la tele, voix francaise locale en priorite, repli sur le
+    // moteur par defaut de la tele sinon.
+    // ------------------------------------------------------------------
+
+    private fun initTts() {
+        try {
+            tts = TextToSpeech(this, { status -> onTtsInit(status, true) },
+                "com.google.android.tts")
+        } catch (e: Exception) {
+            ttsFallbackTried = true
+            try {
+                tts = TextToSpeech(this) { status -> onTtsInit(status, false) }
+            } catch (e2: Exception) {
+                tts = null
+            }
+        }
+    }
+
+    private fun onTtsInit(status: Int, googleEngine: Boolean) {
+        if (status != TextToSpeech.SUCCESS) {
+            if (googleEngine && !ttsFallbackTried) {
+                // Moteur Google absent ou en echec : moteur par defaut.
+                ttsFallbackTried = true
+                try { tts?.shutdown() } catch (e: Exception) { }
+                try {
+                    tts = TextToSpeech(this) { s2 -> onTtsInit(s2, false) }
+                } catch (e: Exception) {
+                    tts = null
+                    notifyTtsDone(pendingSpeechToken)
+                    pendingSpeechText = null
+                }
+            } else {
+                notifyTtsDone(pendingSpeechToken)
+                pendingSpeechText = null
+            }
+            return
+        }
+        val engine = tts ?: return
+        try {
+            engine.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            val french = Locale("fr", "FR")
+            val langResult = engine.setLanguage(french)
+            if (langResult == TextToSpeech.LANG_MISSING_DATA ||
+                langResult == TextToSpeech.LANG_NOT_SUPPORTED
+            ) {
+                // Pas de voix francaise dans ce moteur : on tente l'autre
+                // moteur une fois, sinon on parle quand meme (la tele peut
+                // proposer le telechargement de la voix dans ses reglages).
+                if (googleEngine && !ttsFallbackTried) {
+                    ttsFallbackTried = true
+                    try { engine.shutdown() } catch (e: Exception) { }
+                    tts = TextToSpeech(this) { s2 -> onTtsInit(s2, false) }
+                    return
+                }
+            }
+            // Voix francaise locale en priorite (pas de reseau, demarrage net).
+            val voices = try { engine.voices } catch (e: Exception) { null }
+            val frenchVoices = voices?.filter {
+                it.locale?.language == "fr"
+            } ?: emptyList()
+            val chosen = frenchVoices.sortedWith(
+                compareBy(
+                    { if (it.isNetworkConnectionRequired) 1 else 0 },
+                    { if (it.locale?.country == "FR") 0 else 1 },
+                    { -it.quality }
+                )
+            ).firstOrNull()
+            if (chosen != null) {
+                try { engine.voice = chosen } catch (e: Exception) { }
+            }
+            engine.setSpeechRate(0.96f)
+            engine.setPitch(1.0f)
+            engine.setOnUtteranceProgressListener(object :
+                UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) { }
+                override fun onDone(utteranceId: String?) {
+                    notifyTtsDone(tokenFromUtterance(utteranceId))
+                }
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    notifyTtsDone(tokenFromUtterance(utteranceId))
+                }
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                    notifyTtsDone(tokenFromUtterance(utteranceId))
+                }
+            })
+        } catch (e: Exception) {
+            // Reglages voix impossibles : on parle quand meme avec les defauts.
+        }
+        ttsEngineLabel = if (googleEngine) {
+            "moteur Google, voix francaise"
+        } else {
+            "voix francaise de la tele"
+        }
+        ttsReady = true
+        val pending = pendingSpeechText
+        if (!pending.isNullOrBlank()) {
+            pendingSpeechText = null
+            speakNative(pending, pendingSpeechToken)
+        }
+    }
+
+    private fun tokenFromUtterance(utteranceId: String?): Int {
+        return utteranceId?.removePrefix("quiz-")?.toIntOrNull() ?: 0
+    }
+
+    private fun notifyTtsDone(token: Int) {
+        if (token <= 0) return
+        runOnUiThread {
+            try {
+                webView.evaluateJavascript(
+                    "window.__quizTvTtsDone && window.__quizTvTtsDone($token)",
+                    null
+                )
+            } catch (e: Exception) { }
+        }
+    }
+
+    private fun speakNative(text: String, token: Int): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        val engine = tts
+        if (engine == null) return false
+        if (!ttsReady) {
+            // Moteur encore en cours d'initialisation : on garde la question
+            // en attente, elle sera lue des que la voix est prete.
+            pendingSpeechText = clean
+            pendingSpeechToken = token
+            return true
+        }
+        return try {
+            engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "quiz-$token") ==
+                TextToSpeech.SUCCESS
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** Pont expose a la page du jeu sous le nom window.QuizTVNative. */
+    private inner class QuizTtsBridge {
+        @JavascriptInterface
+        fun speak(text: String, token: Int): Boolean = speakNative(text, token)
+
+        @JavascriptInterface
+        fun stop() {
+            pendingSpeechText = null
+            try { tts?.stop() } catch (e: Exception) { }
+        }
+
+        @JavascriptInterface
+        fun isReady(): Boolean = ttsReady
+
+        @JavascriptInterface
+        fun engineName(): String = ttsEngineLabel
     }
 
 
