@@ -142,7 +142,7 @@ class MainActivity : Activity() {
         settings.allowContentAccess = false
         settings.javaScriptCanOpenWindowsAutomatically = false
         settings.setSupportMultipleWindows(false)
-        settings.userAgentString = settings.userAgentString + " QuizTVAndroidTV/1.2"
+        settings.userAgentString = settings.userAgentString + " QuizTVAndroidTV/1.2.1"
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {

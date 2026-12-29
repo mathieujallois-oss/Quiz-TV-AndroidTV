@@ -8,7 +8,7 @@ https://mathieujallois-oss.github.io/Quiz-TV/
 Les joueurs rejoignent la partie depuis leur telephone en scannant le QR code
 affiche sur la television. Aucune installation sur les telephones.
 
-- Version 1.2, package `com.quiztv.tv`, signature stable.
+- Version 1.2.1, package `com.quiztv.tv`, signature stable.
 - Ecran d'accueil Android TV (LEANBACK_LAUNCHER) + lanceur classique.
 - Telecommande : fleches pour naviguer, OK pour valider, Retour deux fois
   pour quitter, touche Menu pour recharger la page.
@@ -63,3 +63,7 @@ melanger les deux, sinon le site du jeu serait ecrase.
 ## v1.2 : paysage TV sans défilement
 
 L’application force le paysage, ouvre le jeu avec `?tv=1` et empêche tout défilement lors de la navigation à la télécommande. L’accueil, le salon, les questions, l’avancée et le podium tiennent sur un seul écran.
+
+## v1.2.1 : correction workflow
+
+- Le secret de publication est teste dans le script de l etape, car le contexte secrets est interdit dans les conditions if de GitHub Actions.
