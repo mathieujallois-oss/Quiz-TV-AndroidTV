@@ -142,7 +142,7 @@ class MainActivity : Activity() {
         settings.allowContentAccess = false
         settings.javaScriptCanOpenWindowsAutomatically = false
         settings.setSupportMultipleWindows(false)
-        settings.userAgentString = settings.userAgentString + " QuizTVAndroidTV/1.2.1"
+        settings.userAgentString = settings.userAgentString + " QuizTVAndroidTV/1.2.2"
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -625,11 +625,11 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 val confirm: Intent? =
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         intent.getParcelableExtra(
-                            PackageInstaller.EXTRA_INTENT,
+                            Intent.EXTRA_INTENT,
                             Intent::class.java
                         )
                     } else {
-                        intent.getParcelableExtra(PackageInstaller.EXTRA_INTENT)
+                        intent.getParcelableExtra(Intent.EXTRA_INTENT)
                     }
                 if (confirm != null) {
                     confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
