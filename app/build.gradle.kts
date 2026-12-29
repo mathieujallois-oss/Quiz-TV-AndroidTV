@@ -3,6 +3,11 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Code de version automatique en CI : chaque push construit un code plus
+// grand que le precedent, condition pour qu'Android accepte la mise a jour
+// par-dessus. En local, code fixe de la version courante.
+val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+
 android {
     namespace = "com.quiztv.tv"
     compileSdk = 35
@@ -11,8 +16,8 @@ android {
         applicationId = "com.quiztv.tv"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = if (ciRunNumber != null) 1000 + ciRunNumber else 3
+        versionName = "1.2"
     }
 
     signingConfigs {

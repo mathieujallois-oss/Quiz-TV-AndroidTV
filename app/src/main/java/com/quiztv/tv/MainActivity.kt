@@ -1,9 +1,18 @@
 package com.quiztv.tv
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.graphics.Color
+import android.net.Uri
+import android.os.Build
 import android.net.http.SslError
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -21,6 +30,12 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.concurrent.thread
 
 /**
  * Quiz TV pour Android TV : lance directement le jeu heberge sur GitHub Pages
@@ -35,6 +50,9 @@ class MainActivity : Activity() {
     private lateinit var retryButton: Button
     private var pageLoaded = false
     private var lastBackPress = 0L
+    private var updateCheckStarted = false
+    private var updateDownloading = false
+    private var pendingUpdateUrl: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -104,6 +122,7 @@ class MainActivity : Activity() {
         setContentView(root)
         setupWebView()
         loadGame()
+        checkForApkUpdate()
     }
 
     private fun setupWebView() {
@@ -118,12 +137,12 @@ class MainActivity : Activity() {
         settings.setSupportZoom(false)
         settings.builtInZoomControls = false
         settings.displayZoomControls = false
-        settings.cacheMode = WebSettings.LOAD_DEFAULT
+        settings.cacheMode = WebSettings.LOAD_NO_CACHE
         settings.allowFileAccess = false
         settings.allowContentAccess = false
         settings.javaScriptCanOpenWindowsAutomatically = false
         settings.setSupportMultipleWindows(false)
-        settings.userAgentString = settings.userAgentString + " QuizTVAndroidTV/1.0"
+        settings.userAgentString = settings.userAgentString + " QuizTVAndroidTV/1.2"
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -188,7 +207,8 @@ class MainActivity : Activity() {
         overlay.visibility = View.VISIBLE
         retryButton.visibility = View.GONE
         statusText.text = "Chargement du jeu…"
-        webView.loadUrl(GAME_URL)
+        webView.clearCache(true)
+        webView.loadUrl(GAME_URL + "?tv=1&v=" + System.currentTimeMillis())
     }
 
     private fun showError() {
@@ -248,6 +268,13 @@ class MainActivity : Activity() {
         super.onResume()
         webView.onResume()
         hideSystemBars()
+        val url = pendingUpdateUrl
+        if (url != null && !updateDownloading &&
+            packageManager.canRequestPackageInstalls()
+        ) {
+            pendingUpdateUrl = null
+            downloadAndInstallUpdate(url)
+        }
     }
 
     override fun onDestroy() {
@@ -256,9 +283,222 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+
+    // ------------------------------------------------------------------
+    // Mise a jour de l'APK lui-meme.
+    //
+    // Le jeu (questions, ecrans, musique) vit sur GitHub Pages : il se met
+    // a jour tout seul a chaque lancement, sans reinstaller l'APK.
+    // L'APK, lui, ne change que rarement. Quand une nouvelle version est
+    // publiee sur la page du jeu (quiztv-androidtv-update.json + APK, par
+    // le workflow GitHub Actions si le secret PAGES_DEPLOY_TOKEN existe),
+    // l'application la propose au lancement, la telecharge, verifie le
+    // paquet et la version, puis Android demande toujours une confirmation
+    // a la telecommande : une application installee hors Play Store ne peut
+    // pas se mettre a jour en silence, c'est une protection d'Android.
+    // ------------------------------------------------------------------
+
+    @Suppress("DEPRECATION")
+    private fun currentVersionCode(): Int {
+        return try {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode.toInt()
+            } else {
+                info.versionCode
+            }
+        } catch (e: Exception) {
+            0
+        }
+    }
+
+    private fun checkForApkUpdate() {
+        if (updateCheckStarted) return
+        updateCheckStarted = true
+        thread(name = "quiztv-update-check") {
+            try {
+                val connection = URL(UPDATE_JSON_URL).openConnection()
+                    as HttpURLConnection
+                connection.connectTimeout = 8000
+                connection.readTimeout = 8000
+                connection.useCaches = false
+                connection.setRequestProperty("Cache-Control", "no-cache")
+                if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                    connection.disconnect()
+                    return@thread
+                }
+                val text = connection.inputStream.bufferedReader()
+                    .use { it.readText() }
+                connection.disconnect()
+                val json = JSONObject(text)
+                val remoteCode = json.optInt("versionCode", 0)
+                val remoteName = json.optString("versionName", "")
+                val apkUrl = json.optString("apkUrl", "")
+                // On ne telecharge que depuis la page officielle du jeu.
+                val hostOk = try {
+                    val parsed = URL(apkUrl)
+                    parsed.protocol == "https" && parsed.host == GAME_HOST
+                } catch (e: Exception) {
+                    false
+                }
+                if (remoteCode > currentVersionCode() && hostOk) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            showUpdateDialog(remoteName, apkUrl)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                // Pas de reseau ou pas encore de mise a jour publiee :
+                // le jeu continue normalement, sans message d'erreur.
+            }
+        }
+    }
+
+    private fun showUpdateDialog(remoteName: String, apkUrl: String) {
+        val label = if (remoteName.isNotBlank()) " $remoteName" else ""
+        AlertDialog.Builder(this)
+            .setTitle("Mise à jour Quiz TV")
+            .setMessage(
+                "Une nouvelle version$label de l'application télé " +
+                    "est disponible. La télécharger et l'installer ? " +
+                    "Android demandera une confirmation, puis relance " +
+                    "Quiz TV."
+            )
+            .setPositiveButton("Mettre à jour") { _, _ ->
+                if (packageManager.canRequestPackageInstalls()) {
+                    downloadAndInstallUpdate(apkUrl)
+                } else {
+                    // Autorisation unique a accorder dans les reglages,
+                    // ensuite la mise a jour reprend toute seule au retour.
+                    pendingUpdateUrl = apkUrl
+                    Toast.makeText(
+                        this,
+                        "Autorise Quiz TV à installer des applications, " +
+                            "puis reviens dans Quiz TV",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    try {
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName")
+                            )
+                        )
+                    } catch (e: Exception) {
+                        pendingUpdateUrl = null
+                    }
+                }
+            }
+            .setNegativeButton("Plus tard", null)
+            .show()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun downloadAndInstallUpdate(apkUrl: String) {
+        if (updateDownloading) return
+        updateDownloading = true
+        Toast.makeText(
+            this,
+            "Téléchargement de la mise à jour…",
+            Toast.LENGTH_LONG
+        ).show()
+        thread(name = "quiztv-update-download") {
+            try {
+                val dir = File(cacheDir, "updates")
+                if (!dir.exists()) dir.mkdirs()
+                val tmp = File(dir, "quiztv-update.apk.tmp")
+                val apk = File(dir, "quiztv-update.apk")
+                val connection = URL(apkUrl).openConnection()
+                    as HttpURLConnection
+                connection.connectTimeout = 15000
+                connection.readTimeout = 30000
+                connection.useCaches = false
+                connection.setRequestProperty("Cache-Control", "no-cache")
+                if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                    connection.disconnect()
+                    throw IllegalStateException("HTTP " + connection.responseCode)
+                }
+                connection.inputStream.use { input ->
+                    tmp.outputStream().use { output -> input.copyTo(output) }
+                }
+                connection.disconnect()
+                if (apk.exists()) apk.delete()
+                if (!tmp.renameTo(apk)) {
+                    tmp.copyTo(apk, overwrite = true)
+                    tmp.delete()
+                }
+                // Verification avant installation : bon paquet, version
+                // plus recente. La signature stable est verifiee par
+                // Android lui-meme pendant l'installation.
+                val archive = packageManager.getPackageArchiveInfo(apk.path, 0)
+                val archiveCode = when {
+                    archive == null -> 0
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ->
+                        archive.longVersionCode.toInt()
+                    else -> archive.versionCode
+                }
+                if (archive == null || archive.packageName != packageName ||
+                    archiveCode <= currentVersionCode()
+                ) {
+                    throw IllegalStateException("APK de mise a jour invalide")
+                }
+                installUpdate(apk)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        Toast.makeText(
+                            this,
+                            "Mise à jour impossible pour le moment, " +
+                                "le jeu continue normalement",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            } finally {
+                updateDownloading = false
+            }
+        }
+    }
+
+    private fun installUpdate(apk: File) {
+        val installer = packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(
+            PackageInstaller.SessionParams.MODE_FULL_INSTALL
+        )
+        params.setAppPackageName(packageName)
+        val sessionId = installer.createSession(params)
+        val session = installer.openSession(sessionId)
+        try {
+            val out = session.openWrite("quiztv.apk", 0, apk.length())
+            try {
+                FileInputStream(apk).use { input -> input.copyTo(out) }
+                session.fsync(out)
+            } finally {
+                out.close()
+            }
+            val intent = Intent(this, UpdateInstallReceiver::class.java)
+                .setAction(ACTION_INSTALL_RESULT)
+            val pending = PendingIntent.getBroadcast(
+                this,
+                sessionId,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    PendingIntent.FLAG_MUTABLE
+            )
+            session.commit(pending.intentSender)
+        } finally {
+            session.close()
+        }
+    }
+
     companion object {
         private const val GAME_HOST = "mathieujallois-oss.github.io"
         private const val GAME_URL = "https://mathieujallois-oss.github.io/Quiz-TV/"
+        private const val UPDATE_JSON_URL =
+            "https://mathieujallois-oss.github.io/Quiz-TV/" +
+                "quiztv-androidtv-update.json"
+        const val ACTION_INSTALL_RESULT = "com.quiztv.tv.INSTALL_RESULT"
 
         /**
          * Navigation a la telecommande : les fleches deplacent un cadre jaune
@@ -270,7 +510,8 @@ class MainActivity : Activity() {
               if(window.__quizTvRemote) return;
               window.__quizTvRemote = true;
               var style = document.createElement('style');
-              style.textContent = ':focus{outline:4px solid #FFD60A !important;' +
+              style.textContent = 'html,body{height:100%;overflow:hidden !important;}' +
+                ':focus{outline:4px solid #FFD60A !important;' +
                 'outline-offset:2px;' +
                 'box-shadow:0 0 0 7px rgba(255,214,10,.40) !important;}';
               document.head.appendChild(style);
@@ -303,7 +544,7 @@ class MainActivity : Activity() {
                       .toLowerCase().normalize('NFD')
                       .replace(/[\u0300-\u036f]/g, '');
                     if(label.indexOf(wanted[i]) >= 0){
-                      list[j].focus();
+                      list[j].focus({preventScroll:true}); window.scrollTo(0,0);
                       return;
                     }
                   }
@@ -322,7 +563,7 @@ class MainActivity : Activity() {
                 if(!list.length) return;
                 var cur = document.activeElement;
                 if(list.indexOf(cur) < 0){
-                  list[0].focus();
+                  list[0].focus({preventScroll:true}); window.scrollTo(0,0);
                   ev.preventDefault();
                   return;
                 }
@@ -349,7 +590,7 @@ class MainActivity : Activity() {
                   }
                 });
                 if(best){
-                  best.focus();
+                  best.focus({preventScroll:true}); window.scrollTo(0,0);
                   ev.preventDefault();
                 }
               }, true);
@@ -364,5 +605,55 @@ class MainActivity : Activity() {
               }, true);
             })();
         """.trimIndent()
+    }
+}
+
+/**
+ * Recoit le resultat de l'installation de la mise a jour. Quand Android
+ * demande la confirmation de l'utilisateur, on ouvre son ecran officiel :
+ * c'est l'etape impossible a supprimer pour une application hors Play Store.
+ */
+class UpdateInstallReceiver : BroadcastReceiver() {
+    @Suppress("DEPRECATION")
+    override fun onReceive(context: Context, intent: Intent) {
+        val status = intent.getIntExtra(
+            PackageInstaller.EXTRA_STATUS,
+            PackageInstaller.STATUS_FAILURE
+        )
+        when (status) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                val confirm: Intent? =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(
+                            PackageInstaller.EXTRA_INTENT,
+                            Intent::class.java
+                        )
+                    } else {
+                        intent.getParcelableExtra(PackageInstaller.EXTRA_INTENT)
+                    }
+                if (confirm != null) {
+                    confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(confirm)
+                }
+            }
+            PackageInstaller.STATUS_SUCCESS -> {
+                Toast.makeText(
+                    context,
+                    "Quiz TV mis à jour, relance l'application",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            else -> {
+                val message = intent.getStringExtra(
+                    PackageInstaller.EXTRA_STATUS_MESSAGE
+                )
+                Toast.makeText(
+                    context,
+                    "Mise à jour non installée" +
+                        if (message.isNullOrBlank()) "" else " : $message",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
     }
 }

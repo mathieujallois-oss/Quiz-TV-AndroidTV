@@ -26,8 +26,41 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
 
+      - name: Prepare auto-update files
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/quiztv-androidtv.apk
+          VERSION_NAME=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          printf '{"versionCode":%s,"versionName":"%s","apkUrl":"https://mathieujallois-oss.github.io/Quiz-TV/quiztv-androidtv.apk"}\n' \
+            "$VERSION_CODE" "$VERSION_NAME" > dist/quiztv-androidtv-update.json
+          cat dist/quiztv-androidtv-update.json
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: QuizTV-v1.0-APK
+          name: QuizTV-v1.2-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      # Publication automatique de la mise a jour sur la page du jeu.
+      # Ne s'execute que si le secret PAGES_DEPLOY_TOKEN existe dans ce
+      # depot (jeton GitHub limite au depot Quiz-TV, droit Contents en
+      # ecriture). Sans secret, cette etape est simplement sautee et
+      # l'APK reste telechargeable dans les artifacts ci-dessus.
+      - name: Publish APK update to Quiz-TV Pages
+        if: ${{ secrets.PAGES_DEPLOY_TOKEN != '' }}
+        env:
+          PAGES_DEPLOY_TOKEN: ${{ secrets.PAGES_DEPLOY_TOKEN }}
+        run: |
+          git clone --depth 1 \
+            "https://x-access-token:${PAGES_DEPLOY_TOKEN}@github.com/mathieujallois-oss/Quiz-TV.git" pages
+          cp dist/quiztv-androidtv.apk dist/quiztv-androidtv-update.json pages/
+          cd pages
+          git config user.name "Quiz TV Android TV CI"
+          git config user.email "actions@github.com"
+          git add quiztv-androidtv.apk quiztv-androidtv-update.json
+          git diff --cached --quiet || \
+            git commit -m "Quiz TV Android TV v${VERSION_NAME} (code ${VERSION_CODE}) : APK de mise a jour automatique"
+          git push
