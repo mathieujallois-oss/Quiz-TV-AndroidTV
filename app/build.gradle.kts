@@ -16,8 +16,8 @@ android {
         applicationId = "com.quiztv.tv"
         minSdk = 26
         targetSdk = 35
-        versionCode = if (ciRunNumber != null) 1000 + ciRunNumber else 6
-        versionName = "1.3"
+        versionCode = if (ciRunNumber != null) 1000 + ciRunNumber else 7
+        versionName = "1.3.1"
     }
 
     signingConfigs {

@@ -157,7 +157,7 @@ class MainActivity : Activity() {
         settings.allowContentAccess = false
         settings.javaScriptCanOpenWindowsAutomatically = false
         settings.setSupportMultipleWindows(false)
-        settings.userAgentString = settings.userAgentString + " QuizTVAndroidTV/1.3"
+        settings.userAgentString = settings.userAgentString + " QuizTVAndroidTV/1.3.1"
 
         // Pont voix pour la page : window.QuizTVNative.speak(texte, jeton).
         webView.addJavascriptInterface(QuizTtsBridge(), "QuizTVNative")
@@ -391,7 +391,11 @@ class MainActivity : Activity() {
             engine.setPitch(1.0f)
             engine.setOnUtteranceProgressListener(object :
                 UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) { }
+                override fun onStart(utteranceId: String?) {
+                    // Synchro v1.3.1 : la page demarre le chrono de la
+                    // question au vrai debut de la lecture, pas avant.
+                    notifyTtsStarted(tokenFromUtterance(utteranceId))
+                }
                 override fun onDone(utteranceId: String?) {
                     notifyTtsDone(tokenFromUtterance(utteranceId))
                 }
@@ -416,11 +420,37 @@ class MainActivity : Activity() {
         if (!pending.isNullOrBlank()) {
             pendingSpeechText = null
             speakNative(pending, pendingSpeechToken)
+        } else {
+            // Prechauffage silencieux : la premiere question ne paie pas
+            // le temps de demarrage du moteur et de la voix.
+            warmUpTts()
         }
     }
 
     private fun tokenFromUtterance(utteranceId: String?): Int {
         return utteranceId?.removePrefix("quiz-")?.toIntOrNull() ?: 0
+    }
+
+    private fun warmUpTts() {
+        val engine = tts ?: return
+        if (!ttsReady) return
+        try {
+            if (!engine.isSpeaking) {
+                engine.playSilentUtterance(250L, TextToSpeech.QUEUE_ADD, "quiz-warmup")
+            }
+        } catch (e: Exception) { }
+    }
+
+    private fun notifyTtsStarted(token: Int) {
+        if (token <= 0) return
+        runOnUiThread {
+            try {
+                webView.evaluateJavascript(
+                    "window.__quizTvTtsStarted && window.__quizTvTtsStarted($token)",
+                    null
+                )
+            } catch (e: Exception) { }
+        }
     }
 
     private fun notifyTtsDone(token: Int) {
@@ -468,6 +498,15 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun isReady(): Boolean = ttsReady
+
+        @JavascriptInterface
+        fun hasStartCallback(): Boolean = true
+
+        @JavascriptInterface
+        fun prepare() {
+            // Appele par la page dans le salon, avant la premiere question.
+            warmUpTts()
+        }
 
         @JavascriptInterface
         fun engineName(): String = ttsEngineLabel
